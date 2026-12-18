@@ -608,6 +608,37 @@ test("keeps streamed reasoning in its own five-line scrolling bubble", async ({ 
   await expect(page.locator("#answerSpeed")).toContainText("tok/s");
 });
 
+test("routes Mistral thinking tags split over SSE events to the reasoning panel", async ({ page }) => {
+  await page.locator("#prompt").fill("tagged-reasoning");
+  await page.locator("#sendBtn").click();
+
+  const assistant = page.locator(".msg.assistant").last();
+  const answer = "Answer with a literal [THINK].";
+  await expect(page.locator(".reasoningContent").last()).toHaveText("Private reasoning.");
+  await expect(assistant.locator(".messageBody")).toHaveText(answer);
+  await expect(page.locator("#cancelBtn")).toBeDisabled();
+
+  const nextRequest = page.waitForRequest((request) => request.url().endsWith("/chat"));
+  await page.locator("#prompt").fill("recall-last-user");
+  await page.locator("#sendBtn").click();
+  expect((await nextRequest).postDataJSON().messages[1]).toEqual({
+    role: "assistant", content: "Answer with a literal `[THINK]`.",
+  });
+});
+
+test("keeps a truncated Mistral thinking block out of the answer and history", async ({ page }) => {
+  await page.locator("#prompt").fill("tagged-reasoning-cutoff");
+  await page.locator("#sendBtn").click();
+  await expect(page.locator(".reasoningContent").last()).toContainText("Private reasoning.");
+  await expect(page.locator("#cancelBtn")).toBeDisabled();
+  await expect(page.locator(".msg.assistant").last().locator(".messageBody")).toBeEmpty();
+
+  const nextRequest = page.waitForRequest((request) => request.url().endsWith("/chat"));
+  await page.locator("#prompt").fill("hello browser");
+  await page.locator("#sendBtn").click();
+  expect((await nextRequest).postDataJSON().messages).toEqual([{role: "user", content: "hello browser"}]);
+});
+
 test("renders vLLM reasoning stream fields in the thinking panel", async ({ page }) => {
   const requestPromise = page.waitForRequest((request) => request.url().endsWith("/chat"));
 

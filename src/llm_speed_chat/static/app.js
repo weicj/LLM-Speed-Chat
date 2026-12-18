@@ -2164,6 +2164,53 @@
     return response;
   }
 
+  function createTaggedReasoningParser() {
+    const openingTag = "[THINK]";
+    const closingTag = "[/THINK]";
+    let phase = "start";
+    let pending = "";
+
+    return function read(text, done = false) {
+      pending += text;
+      if (phase === "start") {
+        const start = pending.trimStart();
+        if (start.startsWith(openingTag)) {
+          pending = start.slice(openingTag.length);
+          phase = "thinking";
+        } else if (!done && openingTag.startsWith(start)) {
+          // Wait until we can distinguish an opening tag from the start of an answer.
+          return {reasoning: "", content: ""};
+        } else {
+          phase = "answer";
+        }
+      }
+
+      if (phase === "thinking") {
+        const end = pending.indexOf(closingTag);
+        if (end !== -1) {
+          const reasoning = pending.slice(0, end);
+          const content = pending.slice(end + closingTag.length);
+          pending = "";
+          phase = "answer";
+          return {reasoning, content};
+        }
+
+        // A closing tag may be split across SSE events.
+        const lastBracket = pending.lastIndexOf("[");
+        const split = !done && lastBracket !== -1 && closingTag.startsWith(pending.slice(lastBracket))
+          ? lastBracket
+          : pending.length;
+        const reasoning = pending.slice(0, split);
+        pending = pending.slice(split);
+        return {reasoning, content: ""};
+      }
+
+      const content = pending;
+      pending = "";
+      return {reasoning: "", content};
+    };
+  }
+
   async function streamAssistantResponse(response, assistantMessage, clientMetrics) {
     if (!response.body) {
       return "";
@@ -2173,6 +2220,7 @@
     const decoder = new TextDecoder();
     let buffer = "";
     let assistantText = "";
+    const readTaggedReasoning = createTaggedReasoningParser();
     let liveTextNode = null;
     let followOutput = isChatNearBottom();
     let scrollFrame = null;
@@ -2182,6 +2230,24 @@
         scrollFrame = null;
         scrollChatToBottom();
       });
+    };
+
+    const renderPieces = (reasoningPiece, contentPiece) => {
+      if (!reasoningPiece && !contentPiece) return;
+
+      if (reasoningPiece) {
+        renderReasoningMessage(assistantMessage.reasoning, reasoningPiece);
+      }
+      if (contentPiece) {
+        assistantText += contentPiece;
+        assistantMessage.rawText = assistantText;
+        if (!liveTextNode) {
+          liveTextNode = document.createTextNode("");
+          assistantMessage.body.appendChild(liveTextNode);
+        }
+        liveTextNode.appendData(contentPiece);
+      }
+      if (followOutput) scheduleScroll();
     };
 
     const processEventBlock = (block) => {
@@ -2206,30 +2272,16 @@
       const delta = choice && typeof choice === "object" ? choice.delta : null;
       // vLLM streams Qwen reasoning as `reasoning`; other compatible servers
       // commonly use `reasoning_content`.
-      const reasoningPiece = delta && typeof delta === "object"
+      const structuredReasoning = delta && typeof delta === "object"
         ? (typeof delta.reasoning_content === "string"
           ? delta.reasoning_content
           : (typeof delta.reasoning === "string" ? delta.reasoning : ""))
         : "";
-      const contentPiece = delta && typeof delta === "object" && typeof delta.content === "string"
-        ? delta.content
-        : "";
-      clientMetrics.recordEvent(payload, choice, {reasoning: reasoningPiece, content: contentPiece});
-      if (!reasoningPiece && !contentPiece) return;
-
-      if (reasoningPiece) {
-        renderReasoningMessage(assistantMessage.reasoning, reasoningPiece);
-      }
-      if (contentPiece) {
-        assistantText += contentPiece;
-        assistantMessage.rawText = assistantText;
-        if (!liveTextNode) {
-          liveTextNode = document.createTextNode("");
-          assistantMessage.body.appendChild(liveTextNode);
-        }
-        liveTextNode.appendData(contentPiece);
-      }
-      if (followOutput) scheduleScroll();
+      const text = typeof delta?.content === "string" ? delta.content : "";
+      const {reasoning, content} = readTaggedReasoning(text);
+      const reasoningPiece = structuredReasoning + reasoning;
+      clientMetrics.recordEvent(payload, choice, {reasoning: reasoningPiece, content});
+      renderPieces(reasoningPiece, content);
     };
 
     while (true) {
@@ -2251,6 +2303,8 @@
     if (buffer.trim()) {
       processEventBlock(buffer.replaceAll("\r", ""));
     }
+    const remaining = readTaggedReasoning("", true);
+    renderPieces(remaining.reasoning, remaining.content);
     if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
     return assistantText;
   }
@@ -2310,9 +2364,11 @@
         updateAssistantPreviewAction(assistantMessage);
       }
       if (shouldFollowOutput) scrollChatToBottom();
-      history.push({role: "user", content: userMessage.requestContent});
-      if (assistantText) {
-        history.push({role: "assistant", content: assistantText});
+      if (!assistantMessage.reasoning.rawText || assistantText.trim()) {
+        history.push({role: "user", content: userMessage.requestContent});
+        if (assistantText) {
+          history.push({role: "assistant", content: assistantText});
+        }
       }
       if (contentOverride === null) {
         attachments = [];

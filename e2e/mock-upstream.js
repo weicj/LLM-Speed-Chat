@@ -85,6 +85,21 @@ const server = http.createServer((req, res) => {
       const userMessages = messages.filter((item) => item.role === "user");
       const lastUserText = extractMessageText(userMessages.at(-1));
 
+      if (lastUserText === "tagged-reasoning" || lastUserText === "tagged-reasoning-cutoff") {
+        const chunks = [
+          {delayMs: 0, data: {choices: [{delta: {content: " [TH"}}]}},
+          {delayMs: 0, data: {choices: [{delta: {content: "INK]Private reasoning."}}]}},
+          {delayMs: 0, data: {choices: [{delta: {content: "[/TH"}}]}},
+        ];
+        if (lastUserText === "tagged-reasoning") {
+          chunks.push({delayMs: 0, data: {choices: [{delta: {content: "INK]Answer with a literal `[THINK]`."}, finish_reason: "stop"}]}});
+        } else {
+          chunks.push({delayMs: 0, data: {choices: [{delta: {}, finish_reason: "length"}]}});
+        }
+        streamChunks(res, chunks);
+        return;
+      }
+
       if (lastUserText === "mistral-template" && payload.chat_template_kwargs) {
         res.writeHead(400, {...corsHeaders, "Content-Type": "application/json"});
         res.end(JSON.stringify({error: {
