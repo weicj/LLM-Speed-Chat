@@ -309,6 +309,7 @@
   let pendingModelLoadTimer = 0;
   let modelLoadVersion = 0;
   let modelMetadataById = new Map();
+  const modelsWithoutTemplateKwargs = new Set();
   let detectedFramework = "universal";
   let endpointFramework = "universal";
   let frameworkProbeController = null;
@@ -412,6 +413,10 @@
 
   function currentModel() {
     return modelEl.value.trim();
+  }
+
+  function templateSupportKey(model) {
+    return JSON.stringify([currentUpstreamBaseUrl(), model]);
   }
 
   function inferFramework(model) {
@@ -1911,7 +1916,7 @@
     // ExLlama's OpenAI-compatible server reads this template switch at top level.
     if (isExLlamaEndpoint) {
       payload.enable_thinking = reasoningEnabled();
-    } else {
+    } else if (!modelsWithoutTemplateKwargs.has(templateSupportKey(payload.model))) {
       // The budget stops an existing thought; this controls whether the template starts one.
       payload.chat_template_kwargs = {enable_thinking: reasoningEnabled()};
     }
@@ -2138,6 +2143,27 @@
     }, autoModelLoadDelayMs);
   }
 
+  async function fetchChat(payload, signal) {
+    const url = isDirectTransport ? directEndpoint("/v1/chat/completions") : "/chat";
+    const headers = requestHeaders({json: true});
+    const key = templateSupportKey(payload.model);
+    const send = () => fetch(url, {method: "POST", headers, body: JSON.stringify(payload), signal});
+
+    let response = await send();
+    if (response.status === 400 && payload.chat_template_kwargs) {
+      const message = await readErrorMessage(response);
+      // vLLM reports chat_template even when only chat_template_kwargs was supplied.
+      if (!message.includes("chat_template is not supported for Mistral tokenizers")) {
+        throw new Error(message);
+      }
+      modelsWithoutTemplateKwargs.add(key);
+      delete payload.chat_template_kwargs;
+      response = await send();
+    }
+    if (!response.ok) throw new Error(await readErrorMessage(response));
+    return response;
+  }
+
   async function streamAssistantResponse(response, assistantMessage, clientMetrics) {
     if (!response.body) {
       return "";
@@ -2274,26 +2300,7 @@
     renderControlState();
 
     try {
-      const response = await fetch(isDirectTransport ? directEndpoint("/v1/chat/completions") : "/chat", {
-        method: "POST",
-        headers: requestHeaders({json: true}),
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const message = await readErrorMessage(response);
-        assistantMessage.container.classList.add("err");
-        assistantMessage.rawText = `ERROR: ${message}`;
-        assistantMessage.body.textContent = assistantMessage.rawText;
-        if (!preserveDraft) {
-          promptEl.value = draftText;
-          persistPromptDraft();
-        }
-        renderRequestSizeHint();
-        return;
-      }
-
+      const response = await fetchChat(payload, controller.signal);
       const assistantText = await streamAssistantResponse(response, assistantMessage, clientMetrics);
       completed = true;
       assistantMessage.rawText = assistantText;

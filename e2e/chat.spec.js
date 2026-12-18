@@ -535,6 +535,60 @@ test("explicitly disables template thinking when reasoning effort is off", async
   await expect(page.locator(".msg.assistant").last()).toContainText("Template thinking: false");
 });
 
+for (const transport of ["proxy", "direct"]) {
+  test(`retries a Mistral template rejection once and remembers the model (${transport})`, async ({ page }) => {
+    if (transport === "direct") {
+      await page.goto(`http://127.0.0.1:${staticSitePort}/`);
+      await page.locator("#apiBaseUrl").fill(`http://127.0.0.1:${UPSTREAM_PORT}/v1`);
+    }
+    await page.locator("#apiKey").fill("local-vllm");
+    await page.locator("#connectBtn").click();
+    await expect(page.locator("#model")).toHaveValue("local-vllm-model");
+    const requests = [];
+    const path = transport === "direct" ? "/v1/chat/completions" : "/chat";
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith(path)) requests.push(request.postDataJSON());
+    });
+
+    await page.locator("#prompt").fill("mistral-template");
+    await page.locator("#sendBtn").click();
+    await expect(page.locator(".msg.assistant")).toHaveCount(1);
+    await expect(page.locator(".msg.assistant")).toContainText("Hello from the browser test.");
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual({...requests[1], chat_template_kwargs: {enable_thinking: false}});
+    expect(requests[1]).not.toHaveProperty("chat_template_kwargs");
+    expect(requests[1].return_token_ids).toBe(true);
+
+    await page.locator("#reasoningEffort").selectOption("high");
+    await page.locator("#prompt").fill("recall-last-user");
+    await page.locator("#sendBtn").click();
+    await expect(page.locator(".msg.assistant").last()).toContainText("Earlier you said: mistral-template");
+    expect(requests).toHaveLength(3);
+    expect(requests[2].messages).toHaveLength(3);
+    expect(requests[2]).not.toHaveProperty("chat_template_kwargs");
+    expect(requests[2].reasoning_effort).toBe("high");
+
+    await page.locator("#model").fill("another-model");
+    await page.locator("#prompt").fill("thinking-disabled");
+    await page.locator("#sendBtn").click();
+    await expect(page.locator(".msg.assistant").last()).toContainText("Template thinking: true");
+  });
+}
+
+test("preserves other template errors without resending the prompt", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/chat", (route) => {
+    attempts++;
+    return route.fulfill({status: 400, json: {error: {param: "chat_template", message: "Invalid chat_template"}}});
+  });
+  await expect(page.locator("#model")).toHaveValue("demo-model");
+  await page.locator("#prompt").fill("test template error");
+  await page.locator("#sendBtn").click();
+  await expect(page.locator(".msg.assistant.err")).toContainText("Invalid chat_template");
+  await expect(page.locator("#prompt")).toHaveValue("test template error");
+  expect(attempts).toBe(1);
+});
+
 test("keeps streamed reasoning in its own five-line scrolling bubble", async ({ page }) => {
   await page.locator("#reasoningEffort").selectOption("auto");
   await page.locator("#prompt").fill("thinking-message");

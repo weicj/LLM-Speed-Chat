@@ -85,6 +85,15 @@ const server = http.createServer((req, res) => {
       const userMessages = messages.filter((item) => item.role === "user");
       const lastUserText = extractMessageText(userMessages.at(-1));
 
+      if (lastUserText === "mistral-template" && payload.chat_template_kwargs) {
+        res.writeHead(400, {...corsHeaders, "Content-Type": "application/json"});
+        res.end(JSON.stringify({error: {
+          message: "chat_template is not supported for Mistral tokenizers. (parameter=chat_template)",
+          type: "BadRequestError", param: "chat_template", code: 400,
+        }}));
+        return;
+      }
+
       if (lastUserText.includes("strata-live-chart")) {
         streamChunks(res, [
           ...Array.from({length: 18}, (_, index) => ({
