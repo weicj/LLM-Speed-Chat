@@ -187,6 +187,9 @@
       attachTitle: "Attach image, audio, or text file",
       send: "Send",
       cancel: "Cancel",
+      outputLimitReached: "The reply reached the output token limit.",
+      thinkingLimitReached: "Thinking reached the output token limit before the final answer. Increase Max Tokens and retry.",
+      streamInterrupted: "The response stream ended early. Retry to generate a complete reply.",
       clear: "Clear",
       htmlPreview: "HTML Preview",
       htmlPreviewMeta: "Runs in an isolated iframe. Network, storage, forms, navigation, and popups are blocked.",
@@ -284,6 +287,9 @@
       attachTitle: "添加图片、音频或文本文件",
       send: "发送",
       cancel: "取消",
+      outputLimitReached: "回复已达到输出 token 上限。",
+      thinkingLimitReached: "思考用完了输出 token，尚未生成最终答案。请提高最大 Token 数后重试。",
+      streamInterrupted: "响应流提前结束。请重试以生成完整回复。",
       clear: "清空",
       htmlPreview: "HTML 预览",
       htmlPreviewMeta: "在隔离 iframe 中运行，网络、存储、表单、跳转和弹窗均被阻止。",
@@ -334,6 +340,7 @@
   apiKeyEl.value = session.getItem(apiKeyStorageKey) || "";
   modelEl.value = storage.getItem(modelStorageKey) || CONFIG.model || "";
   maxTokensEl.value = String(CONFIG.defaultMaxTokens);
+  let hasCustomMaxTokens = false;
   tempEl.value = String(CONFIG.defaultTemperature);
   thinkingBudgetEl.value = String(CONFIG.defaultThinkingBudget || 0);
   topPEl.value = "1";
@@ -341,7 +348,7 @@
   minPEl.value = "0";
   metricBackendEl.value = storage.getItem(metricBackendStorageKey) || "auto";
   if (metricBackendEl.value === "standard") metricBackendEl.value = "universal";
-  if (!new Set(["auto", "universal", "llamacpp", "vllm", "sglang", "strata", "exllama"]).has(metricBackendEl.value)) {
+  if (!new Set(["auto", "universal", "llamacpp", "vllm", "sglang", "strata", "maya", "basalt", "exllama"]).has(metricBackendEl.value)) {
     metricBackendEl.value = "auto";
   }
   promptEl.value = session.getItem(promptStorageKey) || "";
@@ -429,6 +436,8 @@
     if (owner.includes("vllm")) return "vllm";
     if (owner.includes("sglang")) return "sglang";
     if (owner.includes("strata")) return "strata";
+    if (owner.includes("maya")) return "maya";
+    if (owner.includes("basalt")) return "basalt";
     if (owner.includes("exllama")) return "exllama";
     // Strata exposes this model shape, but its /health response is not CORS-readable.
     if (isDirectTransport && !owner && model.object === "model"
@@ -447,6 +456,8 @@
       vllm: "vLLM",
       sglang: "SGLang",
       strata: "Strata",
+      maya: "Maya",
+      basalt: "Basalt",
       exllama: "ExLlama",
       universal: t("frameworkUniversal"),
     }[framework] || t("frameworkUniversal");
@@ -481,6 +492,7 @@
     reasoningOffOption.textContent = t(alwaysReasons ? "reasoningEffortOffUnsupported" : "reasoningEffortOff");
     reasoningEffortEl.title = alwaysReasons ? t("museReasoningTitle") : "";
     reasoningEffortEl.value = alwaysReasons && preferredEffort === "off" ? "auto" : preferredEffort;
+    updateDefaultMaxTokens();
   }
 
   function updateFrameworkParameterBounds() {
@@ -581,6 +593,16 @@
   function reasoningEnabled() {
     return reasoningEffortEl.value !== "off";
   }
+
+  function updateDefaultMaxTokens() {
+    if (hasCustomMaxTokens) return;
+    const maxTokens = reasoningEnabled()
+      ? Math.max(CONFIG.defaultMaxTokens, 2048)
+      : CONFIG.defaultMaxTokens;
+    maxTokensEl.value = String(maxTokens);
+  }
+
+  updateDefaultMaxTokens();
 
   function persistConnectionState() {
     const upstreamBaseUrl = currentUpstreamBaseUrl();
@@ -1076,13 +1098,26 @@
       if (!progress || typeof progress !== "object") return;
       const total = readPromptTokenCount(progress.total);
       const processed = readTokenCount(progress.processed);
-      const cached = readTokenCount(progress.cache);
+      const cached = readTokenCount(progress.cache) ?? 0;
       const timeMs = Number(progress.time_ms);
       if (total !== null) promptTokens = total;
-      if (processed === null || cached === null || !Number.isFinite(timeMs) || timeMs <= 0) return;
+      if (processed === null || !Number.isFinite(timeMs) || timeMs <= 0) return;
       const measuredTokens = Math.max(0, Math.min(processed, total ?? processed) - cached);
       if (measuredTokens > 0) {
         promptTimingRate = measuredTokens * 1000 / timeMs;
+      }
+    }
+
+    function recordPromptTimingFields(source) {
+      if (!source || typeof source !== "object") return;
+      const reportedPromptTokens = readPromptTokenCount(source.prompt_n ?? source.prompt_tokens);
+      const reportedPromptRate = readTimingRate(source, "prompt_per_second");
+      const promptMs = Number(source.prompt_ms);
+      if (reportedPromptRate !== null) {
+        promptTimingRate = reportedPromptRate;
+      } else if (reportedPromptTokens !== null && reportedPromptTokens > 0
+        && Number.isFinite(promptMs) && promptMs > 0) {
+        promptTimingRate = reportedPromptTokens * 1000 / promptMs;
       }
     }
 
@@ -1273,16 +1308,13 @@
       for (const timings of [event.timings, choice && choice.timings]) {
         const reportedPromptTokens = readPromptTokenCount(timings && timings.prompt_n);
         const reportedCompletionTokens = readTokenCount(timings && timings.predicted_n);
-        const reportedPromptRate = readTimingRate(timings, "prompt_per_second");
         const reportedDecodeRate = readTimingRate(timings, "predicted_per_second");
         if (reportedPromptTokens !== null) promptTokens = reportedPromptTokens;
         if (reportedCompletionTokens !== null) {
           completionTokens = reportedCompletionTokens;
           cumulativeCompletionTokens = Math.max(cumulativeCompletionTokens || 0, reportedCompletionTokens);
         }
-        if (reportedPromptRate !== null) {
-          promptTimingRate = reportedPromptRate;
-        }
+        recordPromptTimingFields(timings);
         if (reportedDecodeRate !== null) {
           latestServerDecodeRate = reportedDecodeRate;
         }
@@ -1421,7 +1453,10 @@
         const eventTime = performance.now();
         recordUsage(event.usage);
         recordUsage(event.metrics);
+        recordPromptTimingFields(event.metrics);
+        recordPromptTimingFields(choice && choice.metrics);
         if (event.prompt_progress) recordPromptProgress(event.prompt_progress);
+        if (choice && choice.prompt_progress) recordPromptProgress(choice.prompt_progress);
         const exactTokenDelta = recordLocalFields(event, choice, eventTime);
 
         const reasoningPiece = typeof pieces.reasoning === "string" ? pieces.reasoning : "";
@@ -1957,7 +1992,10 @@
     if (framework === "llamacpp") {
       payload.timings_per_token = true;
     }
-    if (framework === "strata" || detectedFramework === "strata") {
+    if (
+      ["strata", "maya", "basalt"].includes(framework)
+      || ["strata", "maya", "basalt"].includes(detectedFramework)
+    ) {
       payload.return_progress = true;
     }
     return payload;
@@ -2052,8 +2090,9 @@
       if (!response.ok) return;
       const payload = await response.json();
       if (version !== modelLoadVersion || controller.signal.aborted) return;
-      if (payload && (payload.service === "strata" || payload.framework === "strata")) {
-        endpointFramework = "strata";
+      const probedFramework = payload && (payload.service || payload.framework);
+      if (["strata", "maya", "basalt"].includes(probedFramework)) {
+        endpointFramework = probedFramework;
         refreshFrameworkDetection();
         updateFrameworkParameterBounds();
         renderRequestSizeHint();
@@ -2235,7 +2274,7 @@
 
   async function streamAssistantResponse(response, assistantMessage, clientMetrics) {
     if (!response.body) {
-      return "";
+      throw new Error(t("streamInterrupted"));
     }
 
     const reader = response.body.getReader();
@@ -2243,6 +2282,9 @@
     let buffer = "";
     let assistantText = "";
     const readTaggedReasoning = createTaggedReasoningParser();
+    let finishReason = null;
+    let sawDone = false;
+    let hasReasoning = false;
     let liveTextNode = null;
     let followOutput = isChatNearBottom();
     let scrollFrame = null;
@@ -2258,6 +2300,7 @@
       if (!reasoningPiece && !contentPiece) return;
 
       if (reasoningPiece) {
+        hasReasoning = true;
         renderReasoningMessage(assistantMessage.reasoning, reasoningPiece);
       }
       if (contentPiece) {
@@ -2280,7 +2323,11 @@
 
       if (!dataLines.length) return;
       const data = dataLines.join("\n");
-      if (!data || data === "[DONE]") return;
+      if (!data) return;
+      if (data === "[DONE]") {
+        sawDone = true;
+        return;
+      }
 
       let payload;
       try {
@@ -2289,8 +2336,12 @@
         return;
       }
       if (!payload || typeof payload !== "object") return;
+      if (payload.error) {
+        throw new Error(payload.error.message || t("streamInterrupted"));
+      }
 
       const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
+      finishReason = choice?.finish_reason || finishReason;
       const delta = choice && typeof choice === "object" ? choice.delta : null;
       // vLLM streams Qwen reasoning as `reasoning`; other compatible servers
       // commonly use `reasoning_content`.
@@ -2306,29 +2357,35 @@
       renderPieces(reasoningPiece, content);
     };
 
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
 
-      followOutput = isChatNearBottom();
-      buffer += decoder.decode(value, {stream: true});
-      let boundaryIndex = buffer.indexOf("\n\n");
-      while (boundaryIndex !== -1) {
-        const block = buffer.slice(0, boundaryIndex).replaceAll("\r", "");
-        buffer = buffer.slice(boundaryIndex + 2);
-        processEventBlock(block);
-        boundaryIndex = buffer.indexOf("\n\n");
+        followOutput = isChatNearBottom();
+        buffer += decoder.decode(value, {stream: true});
+        buffer = buffer.replaceAll("\r\n", "\n");
+        let boundaryIndex = buffer.indexOf("\n\n");
+        while (boundaryIndex !== -1) {
+          const block = buffer.slice(0, boundaryIndex);
+          buffer = buffer.slice(boundaryIndex + 2);
+          processEventBlock(block);
+          boundaryIndex = buffer.indexOf("\n\n");
+        }
       }
-    }
 
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      processEventBlock(buffer.replaceAll("\r", ""));
+      buffer += decoder.decode();
+      if (buffer.trim()) processEventBlock(buffer.replaceAll("\r", ""));
+      const remaining = readTaggedReasoning("", true);
+      renderPieces(remaining.reasoning, remaining.content);
+      if ((!sawDone && !finishReason) || finishReason === "error") {
+        throw new Error(t("streamInterrupted"));
+      }
+      return {assistantText, finishReason, hasReasoning};
+    } finally {
+      if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
+      await reader.cancel().catch(() => {});
     }
-    const remaining = readTaggedReasoning("", true);
-    renderPieces(remaining.reasoning, remaining.content);
-    if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
-    return assistantText;
   }
 
   async function sendPrompt({text = promptEl.value, contentOverride = null, preserveDraft = false} = {}) {
@@ -2377,7 +2434,9 @@
 
     try {
       const response = await fetchChat(payload, controller.signal);
-      const assistantText = await streamAssistantResponse(response, assistantMessage, clientMetrics);
+      const {assistantText, finishReason, hasReasoning} = await streamAssistantResponse(
+        response, assistantMessage, clientMetrics
+      );
       completed = true;
       assistantMessage.rawText = assistantText;
       const shouldFollowOutput = isChatNearBottom();
@@ -2386,6 +2445,14 @@
         updateAssistantPreviewAction(assistantMessage);
       }
       if (shouldFollowOutput) scrollChatToBottom();
+      if (finishReason === "length") {
+        const thinkingTruncated = hasReasoning && !assistantText.trim();
+        setMessageNote(assistantMessage, t(thinkingTruncated ? "thinkingLimitReached" : "outputLimitReached"));
+        if (thinkingTruncated) {
+          userMessage.container.dataset.failed = "true";
+          return;
+        }
+      }
       if (!assistantMessage.reasoning.rawText || assistantText.trim()) {
         history.push({role: "user", content: userMessage.requestContent});
         if (assistantText) {
@@ -2408,8 +2475,13 @@
       }
 
       assistantMessage.container.classList.add("err");
-      assistantMessage.rawText = `ERROR: ${err && err.message ? err.message : "request failed"}`;
-      assistantMessage.body.textContent = assistantMessage.rawText;
+      const message = err && err.message ? err.message : t("streamInterrupted");
+      if (assistantMessage.rawText) {
+        setMessageNote(assistantMessage, message);
+      } else {
+        assistantMessage.rawText = `ERROR: ${message}`;
+        assistantMessage.body.textContent = assistantMessage.rawText;
+      }
       if (!preserveDraft) {
         promptEl.value = draftText;
         persistPromptDraft();
@@ -2533,7 +2605,10 @@
     renderControlState();
   });
 
-  maxTokensEl.addEventListener("input", renderRequestSizeHint);
+  maxTokensEl.addEventListener("input", () => {
+    hasCustomMaxTokens = true;
+    renderRequestSizeHint();
+  });
   tempEl.addEventListener("input", renderRequestSizeHint);
   samplingTimeEl.addEventListener("change", () => {
     const entered = Number(samplingTimeEl.value);
@@ -2542,6 +2617,7 @@
   });
   reasoningEffortEl.addEventListener("change", () => {
     storage.setItem(reasoningEffortStorageKey, reasoningEffortEl.value);
+    updateDefaultMaxTokens();
     renderRequestSizeHint();
     renderControlState();
   });

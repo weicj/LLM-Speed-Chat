@@ -369,8 +369,9 @@ def create_handler(settings: Settings):
                     timeout=min(request_settings.upstream_model_timeout_s, 2),
                 ) as response:
                     health = json.loads(response.read(8192))
-                if isinstance(health, dict) and health.get("service") == "strata":
-                    framework = "strata"
+                service = health.get("service") if isinstance(health, dict) else None
+                if service in {"strata", "maya", "basalt"}:
+                    framework = service
             except (OSError, TimeoutError, ValueError):
                 pass
             self._send_json(200, {"framework": framework})

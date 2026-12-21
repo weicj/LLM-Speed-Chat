@@ -117,6 +117,20 @@ const server = http.createServer((req, res) => {
         return;
       }
 
+      if (lastUserText === "thinking-limited-stream") {
+        streamChunks(res, [
+          {delayMs: 0, data: {choices: [{delta: {reasoning: "Working through the problem."}}]}},
+          {delayMs: 0, data: {choices: [{delta: {}, finish_reason: "length"}]}},
+        ]);
+        return;
+      }
+
+      if (lastUserText === "early-eof-stream") {
+        res.writeHead(200, {...corsHeaders, "Content-Type": "text/event-stream"});
+        res.end('data: {"choices":[{"delta":{"content":"Partial answer."}}]}\r\n\r\n');
+        return;
+      }
+
       if (lastUserText.includes("strata-live-chart")) {
         streamChunks(res, [
           ...Array.from({length: 18}, (_, index) => ({

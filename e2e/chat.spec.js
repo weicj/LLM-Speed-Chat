@@ -690,6 +690,34 @@ test("renders vLLM reasoning stream fields in the thinking panel", async ({ page
   await expect(page.locator("#promptThroughput")).not.toHaveText("--");
 });
 
+test("raises the default thinking limit and identifies reasoning cut off by an explicit limit", async ({ page }) => {
+  await expect(page.locator("#apiStatus")).toContainText("Loaded 1 model");
+  await expect(page.locator("#maxTokens")).toHaveValue("512");
+  await page.locator("#reasoningEffort").selectOption("auto");
+  await expect(page.locator("#maxTokens")).toHaveValue("2048");
+  await page.locator("#maxTokens").fill("80");
+  const request = page.waitForRequest((req) => req.url().endsWith("/chat"));
+  await page.locator("#prompt").fill("thinking-limited-stream");
+  await page.locator("#sendBtn").click();
+  expect((await request).postDataJSON().max_tokens).toBe(80);
+  const reply = page.locator(".msg.assistant").last();
+  await expect(reply.locator(".msgNote")).toContainText("Thinking reached the output token limit");
+  await expect(reply.locator(".messageBody")).toBeEmpty();
+});
+
+test("keeps partial output visible when a stream has no completion event", async ({ page }) => {
+  await expect(page.locator("#apiStatus")).toContainText("Loaded 1 model");
+  await page.locator("#prompt").fill("early-eof-stream");
+  await page.locator("#sendBtn").click();
+  const reply = page.locator(".msg.assistant").last();
+  await expect(reply.locator(".messageBody")).toHaveText("Partial answer.");
+  await expect(reply.locator(".msgNote")).toContainText("The response stream ended early");
+  const followup = page.waitForRequest((req) => req.url().endsWith("/chat"));
+  await page.locator("#prompt").fill("hello browser");
+  await page.locator("#sendBtn").click();
+  expect((await followup).postDataJSON().messages).toEqual([{role: "user", content: "hello browser"}]);
+});
+
 test("renders assistant output as sanitized Markdown", async ({ page }) => {
   await page.locator("#prompt").fill("markdown-message");
   await page.locator("#sendBtn").click();
