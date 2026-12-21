@@ -425,6 +425,37 @@ test("uses ExLlama endpoint capabilities even with the Universal metrics overrid
   await expect(page.locator("#tokens")).toHaveText("3");
 });
 
+test("detects Muse Glimmer from vLLM metadata and uses its supported reasoning controls", async ({ page }) => {
+  await page.locator("#apiKey").fill("local-muse");
+  await page.locator("#connectBtn").click();
+  await expect(page.locator("#model")).toHaveValue("muse-alias");
+
+  const effort = page.locator("#reasoningEffort");
+  const off = effort.locator('option[value="off"]');
+  await expect(off).toHaveJSProperty("disabled", true);
+  await expect(off).toHaveText("Off (unavailable)");
+  await expect(effort).toHaveValue("auto");
+
+  await page.locator("#model").fill("local-vllm-model");
+  await expect(off).toHaveJSProperty("disabled", false);
+  await expect(effort).toHaveValue("off");
+  await page.locator("#model").fill("muse-alias");
+  await page.locator("#metricBackend").selectOption("universal");
+
+  for (const selection of ["auto", "low", "medium", "high", "xhigh"]) {
+    await expect(page.locator("#cancelBtn")).toBeDisabled();
+    await effort.selectOption(selection);
+    const request = page.waitForRequest((req) => req.url().endsWith("/chat"));
+    await page.locator("#prompt").fill("vllm-reasoning-message");
+    await page.locator("#sendBtn").click();
+    const payload = (await request).postDataJSON();
+    expect(payload.enable_thinking).toBeUndefined();
+    expect(payload.chat_template_kwargs).toBeUndefined();
+    expect(payload.reasoning_effort).toBe(selection === "auto" ? undefined : selection);
+  }
+  await expect(page.locator(".reasoningContent").last()).toContainText("vLLM thought one.");
+});
+
 test("gives every message copy and save actions, with retry on user messages", async ({ page }) => {
   await page.locator("#prompt").fill("hello browser");
   await page.locator("#sendBtn").click();

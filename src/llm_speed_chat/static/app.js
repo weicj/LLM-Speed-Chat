@@ -35,6 +35,7 @@
   const maxTokensEl = el("maxTokens");
   const tempEl = el("temp");
   const reasoningEffortEl = el("reasoningEffort");
+  const reasoningOffOption = reasoningEffortEl.querySelector('option[value="off"]');
   const thinkingBudgetEl = el("thinkingBudget");
   const thinkingBudgetDefaultEl = el("thinkingBudgetDefault");
   const topPEl = el("topP");
@@ -128,6 +129,8 @@
       temperature: "Temperature",
       reasoningEffort: "Reasoning Effort",
       reasoningEffortOff: "Off",
+      reasoningEffortOffUnsupported: "Off (unavailable)",
+      museReasoningTitle: "This vLLM model always reasons. Auto uses the server default.",
       reasoningEffortAuto: "Auto",
       reasoningEffortLow: "Low",
       reasoningEffortMedium: "Medium",
@@ -223,6 +226,8 @@
       temperature: "温度",
       reasoningEffort: "思考强度",
       reasoningEffortOff: "关闭",
+      reasoningEffortOffUnsupported: "关闭（不可用）",
+      museReasoningTitle: "此 vLLM 模型始终开启思考。「自动」使用服务端默认强度。",
       reasoningEffortAuto: "自动",
       reasoningEffortLow: "低",
       reasoningEffortMedium: "中",
@@ -334,8 +339,6 @@
   topPEl.value = "1";
   topKEl.value = "-1";
   minPEl.value = "0";
-  reasoningEffortEl.value = storage.getItem(reasoningEffortStorageKey)
-    || (Number(CONFIG.defaultThinkingBudget) > 0 ? "auto" : "off");
   metricBackendEl.value = storage.getItem(metricBackendStorageKey) || "auto";
   if (metricBackendEl.value === "standard") metricBackendEl.value = "universal";
   if (!new Set(["auto", "universal", "llamacpp", "vllm", "sglang", "strata", "exllama"]).has(metricBackendEl.value)) {
@@ -456,10 +459,28 @@
     if (automaticOption) {
       automaticOption.textContent = `${t("frameworkAuto")} (${frameworkLabel(detectedFramework)})`;
     }
+    updateReasoningControl();
   }
 
   function currentFramework() {
     return metricBackendEl.value === "auto" ? detectedFramework : metricBackendEl.value;
+  }
+
+  function isVllmMuseGlimmer() {
+    if (detectedFramework !== "vllm" && currentFramework() !== "vllm") return false;
+    const model = modelMetadataById.get(currentModel());
+    const namePattern = /(?:^|\/)muse-glimmer-1\.5(?:$|[-/])/i;
+    return namePattern.test(currentModel()) || namePattern.test(model?.root || "");
+  }
+
+  function updateReasoningControl() {
+    const alwaysReasons = isVllmMuseGlimmer();
+    const preferredEffort = storage.getItem(reasoningEffortStorageKey)
+      || (Number(CONFIG.defaultThinkingBudget) > 0 ? "auto" : "off");
+    reasoningOffOption.disabled = alwaysReasons;
+    reasoningOffOption.textContent = t(alwaysReasons ? "reasoningEffortOffUnsupported" : "reasoningEffortOff");
+    reasoningEffortEl.title = alwaysReasons ? t("museReasoningTitle") : "";
+    reasoningEffortEl.value = alwaysReasons && preferredEffort === "off" ? "auto" : preferredEffort;
   }
 
   function updateFrameworkParameterBounds() {
@@ -1913,12 +1934,13 @@
       if (!minPDefaultEl.checked && Number.isFinite(minP) && minP >= 0 && minP <= 1) payload.min_p = minP;
     }
 
-    // ExLlama's OpenAI-compatible server reads this template switch at top level.
-    if (isExLlamaEndpoint) {
-      payload.enable_thinking = reasoningEnabled();
-    } else if (!modelsWithoutTemplateKwargs.has(templateSupportKey(payload.model))) {
-      // The budget stops an existing thought; this controls whether the template starts one.
-      payload.chat_template_kwargs = {enable_thinking: reasoningEnabled()};
+    // Muse Glimmer on vLLM uses reasoning_effort and always reasons.
+    if (!isVllmMuseGlimmer()) {
+      if (isExLlamaEndpoint) {
+        payload.enable_thinking = reasoningEnabled();
+      } else if (!modelsWithoutTemplateKwargs.has(templateSupportKey(payload.model))) {
+        payload.chat_template_kwargs = {enable_thinking: reasoningEnabled()};
+      }
     }
     if (reasoningEffortEl.value !== "off" && reasoningEffortEl.value !== "auto") {
       payload.reasoning_effort = reasoningEffortEl.value;
@@ -2551,8 +2573,10 @@
   });
   metricBackendEl.addEventListener("change", () => {
     persistConnectionState();
+    updateReasoningControl();
     updateFrameworkParameterBounds();
     renderRequestSizeHint();
+    renderControlState();
   });
 
   promptEl.addEventListener("input", () => {

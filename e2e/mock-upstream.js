@@ -44,6 +44,14 @@ const server = http.createServer((req, res) => {
       }
 
       const authorization = req.headers.authorization || "";
+      if (authorization === "Bearer local-muse") {
+        res.writeHead(200, {...corsHeaders, "Content-Type": "application/json"});
+        res.end(JSON.stringify({data: [
+          {id: "muse-alias", root: "/models/Muse-Glimmer-1.5-30B-NVFP4", owned_by: "vllm"},
+          {id: "local-vllm-model", owned_by: "vllm"},
+        ]}));
+        return;
+      }
       const isLocalVllm = authorization === "Bearer local-vllm";
       const isLocalLlama = authorization === "Bearer local-llama";
       const isLocalExLlama = authorization === "Bearer local-exllama";
