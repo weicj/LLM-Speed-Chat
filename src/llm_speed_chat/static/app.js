@@ -2370,7 +2370,7 @@
     };
 
     try {
-      while (true) {
+      readStream: while (true) {
         const {done, value} = await reader.read();
         if (done) break;
 
@@ -2382,6 +2382,11 @@
           const block = buffer.slice(0, boundaryIndex);
           buffer = buffer.slice(boundaryIndex + 2);
           processEventBlock(block);
+          // The proxy may append final metrics after forwarding [DONE].
+          if (isDirectTransport && sawDone) {
+            buffer = "";
+            break readStream;
+          }
           boundaryIndex = buffer.indexOf("\n\n");
         }
       }
@@ -2396,6 +2401,12 @@
       return {assistantText, finishReason, hasReasoning};
     } finally {
       if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
+      if (assistantText) {
+        const shouldFollowOutput = isChatNearBottom();
+        renderAssistantMessage(assistantMessage.body, assistantText);
+        updateAssistantPreviewAction(assistantMessage);
+        if (shouldFollowOutput) scrollChatToBottom();
+      }
       await reader.cancel().catch(() => {});
     }
   }
@@ -2450,13 +2461,6 @@
         response, assistantMessage, clientMetrics
       );
       completed = true;
-      assistantMessage.rawText = assistantText;
-      const shouldFollowOutput = isChatNearBottom();
-      if (assistantText) {
-        renderAssistantMessage(assistantMessage.body, assistantText);
-        updateAssistantPreviewAction(assistantMessage);
-      }
-      if (shouldFollowOutput) scrollChatToBottom();
       if (finishReason === "length") {
         const thinkingTruncated = hasReasoning && !assistantText.trim();
         setMessageNote(assistantMessage, t(thinkingTruncated ? "thinkingLimitReached" : "outputLimitReached"));
@@ -2478,7 +2482,7 @@
     } catch (err) {
       if (err && err.name === "AbortError") {
         assistantMessage.container.classList.add("cancelled");
-        if (!assistantMessage.body.textContent) {
+        if (!assistantMessage.rawText) {
           assistantMessage.rawText = "Generation cancelled.";
           assistantMessage.body.textContent = assistantMessage.rawText;
         }

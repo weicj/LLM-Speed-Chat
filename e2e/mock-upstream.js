@@ -126,8 +126,19 @@ const server = http.createServer((req, res) => {
       }
 
       if (lastUserText === "early-eof-stream") {
+        const content = "## Partial answer\n\n**Already received.**\n\n```html\n<main>Partial HTML</main>\n```";
         res.writeHead(200, {...corsHeaders, "Content-Type": "text/event-stream"});
-        res.end('data: {"choices":[{"delta":{"content":"Partial answer."}}]}\r\n\r\n');
+        res.end(`data: ${JSON.stringify({choices: [{delta: {content}}]})}\r\n\r\n`);
+        return;
+      }
+
+      if (lastUserText === "done-without-eof-stream") {
+        const content = "## Completed answer\n\n**Already complete.**";
+        res.writeHead(200, {...corsHeaders, "Content-Type": "text/event-stream"});
+        reqCloseSafe(res, () => {
+          res.write(`data: ${JSON.stringify({choices: [{delta: {content}}]})}\n\n`);
+          res.write("data: [DONE]\n\n");
+        });
         return;
       }
 

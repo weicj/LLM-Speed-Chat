@@ -705,17 +705,35 @@ test("raises the default thinking limit and identifies reasoning cut off by an e
   await expect(reply.locator(".messageBody")).toBeEmpty();
 });
 
-test("keeps partial output visible when a stream has no completion event", async ({ page }) => {
+test("formats partial Markdown and HTML when a stream has no completion event", async ({ page }) => {
   await expect(page.locator("#apiStatus")).toContainText("Loaded 1 model");
   await page.locator("#prompt").fill("early-eof-stream");
   await page.locator("#sendBtn").click();
   const reply = page.locator(".msg.assistant").last();
-  await expect(reply.locator(".messageBody")).toHaveText("Partial answer.");
   await expect(reply.locator(".msgNote")).toContainText("The response stream ended early");
+  await expect(reply.locator("h2")).toHaveText("Partial answer");
+  await expect(reply.locator("strong")).toHaveText("Already received.");
+  await expect(reply.locator("pre code.language-html")).toHaveText("<main>Partial HTML</main>");
+  await reply.getByRole("button", {name: "Preview"}).click();
+  await expect(page.frameLocator("#previewFrame").locator("main")).toHaveText("Partial HTML");
+  await page.locator("#closePreviewBtn").click();
   const followup = page.waitForRequest((req) => req.url().endsWith("/chat"));
   await page.locator("#prompt").fill("hello browser");
   await page.locator("#sendBtn").click();
   expect((await followup).postDataJSON().messages).toEqual([{role: "user", content: "hello browser"}]);
+});
+
+test("formats the reply at DONE even when the HTTP response remains open", async ({ page }) => {
+  await page.goto(`http://127.0.0.1:${staticSitePort}/`);
+  await page.locator("#apiBaseUrl").fill(`http://127.0.0.1:${UPSTREAM_PORT}/v1`);
+  await page.locator("#connectBtn").click();
+  await expect(page.locator("#model")).toHaveValue("demo-model");
+  await page.locator("#prompt").fill("done-without-eof-stream");
+  await page.locator("#sendBtn").click();
+  const reply = page.locator(".msg.assistant").last();
+  await expect(reply.locator(".messageBody")).toContainText("Already complete.");
+  await expect(reply.locator("h2")).toHaveText("Completed answer");
+  await expect(page.locator("#cancelBtn")).toBeDisabled();
 });
 
 test("keeps streamed source visible when the sanitized Markdown is empty", async ({ page }) => {
