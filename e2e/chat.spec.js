@@ -718,6 +718,18 @@ test("keeps partial output visible when a stream has no completion event", async
   expect((await followup).postDataJSON().messages).toEqual([{role: "user", content: "hello browser"}]);
 });
 
+test("keeps streamed source visible when the sanitized Markdown is empty", async ({ page }) => {
+  await page.locator("#prompt").fill("svg-source-message");
+  await page.locator("#sendBtn").click();
+  const reply = page.locator(".msg.assistant").last();
+  const body = reply.locator(".messageBody");
+  await expect(body).toContainText('<svg xmlns="http://www.w3.org/2000/svg">');
+  await expect(page.locator("#cancelBtn")).toBeDisabled();
+  await expect(body).toHaveText('<svg xmlns="http://www.w3.org/2000/svg"><circle cx="20" cy="20" r="10"/></svg>');
+  await expect(body.locator("svg")).toHaveCount(0);
+  await expect(reply.getByRole("button", {name: "Preview"})).toBeVisible();
+});
+
 test("renders assistant output as sanitized Markdown", async ({ page }) => {
   await page.locator("#prompt").fill("markdown-message");
   await page.locator("#sendBtn").click();

@@ -271,6 +271,15 @@ const server = http.createServer((req, res) => {
         return;
       }
 
+      if (lastUserText === "svg-source-message") {
+        streamChunks(res, [
+          {delayMs: 600, data: {choices: [{delta: {content: '<svg xmlns="http://www.w3.org/2000/svg">'}}]}},
+          {delayMs: 0, data: {choices: [{delta: {content: '<circle cx="20" cy="20" r="10"/></svg>'}}]}},
+          {delayMs: 0, data: {choices: [{delta: {}, finish_reason: "stop"}]}},
+        ]);
+        return;
+      }
+
       if (lastUserText.includes("no-usage")) {
         streamChunks(res, [
           {delayMs: 100, data: {choices: [{delta: {content: "Response without "}}]}},

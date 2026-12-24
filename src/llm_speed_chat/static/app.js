@@ -1567,16 +1567,28 @@
   }
 
   function renderAssistantMessage(body, text) {
-    body.textContent = "";
-    if (!window.marked || !window.DOMPurify) {
+    if (!text || !window.marked || !window.DOMPurify) {
       body.textContent = text;
       return;
     }
 
-    const markdownHtml = window.marked.parse(String(text), {breaks: true, gfm: true});
-    body.innerHTML = window.DOMPurify.sanitize(markdownHtml, {
-      USE_PROFILES: {html: true},
-    });
+    let fragment;
+    try {
+      const markdownHtml = window.marked.parse(String(text), {breaks: true, gfm: true});
+      fragment = window.DOMPurify.sanitize(markdownHtml, {
+        USE_PROFILES: {html: true},
+        RETURN_DOM_FRAGMENT: true,
+      });
+    } catch {
+      body.textContent = text;
+      return;
+    }
+
+    if (!fragment.textContent?.trim() && !fragment.querySelector?.("img, audio, video, hr")) {
+      body.textContent = text;
+      return;
+    }
+    body.replaceChildren(fragment);
 
     for (const link of body.querySelectorAll("a")) {
       link.target = "_blank";
